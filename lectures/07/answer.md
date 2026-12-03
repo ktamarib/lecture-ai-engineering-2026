@@ -68,26 +68,71 @@
 2026-12-03T00:54:35.481000+00:00 2026/12/03/[$LATEST]a333f36bbeb74096b167f9976f88c752 REPORT RequestId: 53b7dde9-612f-4dcc-9c00-4c56e2a7f7c4    Duration: 7688.86 ms    Billed Duration: 8097 ms        Memory Size: 128 MB      Max Memory Used: 92 MB  Init Duration: 407.55 ms
 ```
 
-- 気づき・疑問：
+- 気づき・疑問：クラウドサービスを使うことでかなり省力化して認証などの構築が行えることを確認した。
 
 ## 宿題
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
 - どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
-- やったこと：
+- やったこと：演習の STEP 3〜5 を完了し、plan・apply・ログイン前の API アクセス・Lambda のログを確認した。基礎として、動作、公開範囲、構成、推論の月額試算を記録した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
-- AI ツールを使った箇所と、自分で確かめた範囲：
-- 気づき・疑問：
+
+  - 動作：2026-12-03T00:54:30.222Z 付近の Lambda ログで、モデル `us.amazon.nova-lite-v1:0` を使用し、応答が返ったことを確認した。1 回の利用は入力 2 トークン、出力 34 トークンで、実行時間は `7688.86 ms`、メモリ使用量は 92 MB、課金時間は `8097 ms`だった。
+  - 公開範囲：画面の URL 自体はブラウザから開けるが、`allowed_emails` に登録された利用者以外はサインアップ・ログインできず、ログインしない API 呼び出しは HTTP 401 になる。認証前に Lambda は呼ばれないため、画面からも API からも認証済み利用者以外は利用できない。
+  - 構成：画面配信は CloudFront、画面ファイルは S3、認証は Cognito、API の入口は API Gateway、処理は Lambda、回答生成は Bedrock、ログは CloudWatch Logsを使う構成になっている。Terraform の state に含まれる主なリソースは次のとおり。
+
+```text
+aws_iam_role_policy.chat_lambda_bedrock
+aws_iam_role_policy_attachment.chat_lambda_basic
+aws_lambda_function.chat
+aws_lambda_permission.api_gateway
+aws_s3_bucket.website
+aws_s3_bucket_cors_configuration.website
+aws_s3_bucket_policy.website
+aws_s3_bucket_public_access_block.website
+aws_s3_object.config_js
+aws_s3_object.frontend["assets/index-CcxwEGk7.css"]
+aws_s3_object.frontend["assets/index-Y9S7VBKr.js"]
+aws_s3_object.index_html
+```
+
+  - 月額試算：利用者 100 人が1日10回、20日利用すると、1か月の質問数は `100 × 10 × 20 = 20,000` 回と仮定した。1回あたりのログ値は入力 2 トークン、出力 34 トークンとした。Amazon Nova Lite のリージョン内オンデマンド推論単価を公式料金ページで入力 $0.06 / 1M トークン、出力 $0.24 / 1M トークンと確認した前提で計算すると、推論の月額は `20,000 × (2 × $0.06 / 1,000,000 + 34 × $0.24 / 1,000,000) ≒ $0.17` になる。
+
+- AI ツールを使った箇所と、自分で確定した範囲：基礎欄の文章整形と月額計算式の整理、実装欄の記録整理に AI を使った。実装の変更箇所は自分で特定し、`terraform plan` の差分、apply の結果、Lambda のログ・トークン数・実行時間を自分で確認した。
+- 気づき・疑問：短い1回の推論だけでは月額は約 $0.17 だが、会話履歴を含む入力トークン数や利用回数が増えると料金が変わる。認証は API Gateway と Cognitoで事前に行われるため、認証失敗時には Lambda のログや課金が発生しない点を確認できた。
 
 ### 実装 の記録
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
+- 変更したところと理由：`simplechat/lambda/index.py` の Nova Lite の生成設定で、`inferenceConfig.maxTokens` を 512 から 128 に変更した。返答の最大長と出推論コストを抑える効果を確認するためで、変更したファイルはこの 1か所だけにした。
 - plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+
+```text
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  ~ update in-place
+
+  # aws_lambda_function.chat will be updated in-place
+  ~ resource "aws_lambda_function" "chat" {
+        id                             = "simplechat-chat"
+      ~ last_modified                  = "2026-12-03T00:47:11.556+0000" -> (known after apply)
+      ~ source_code_hash               = "97za2F2JQ5p2DkQFhVZZKgsRebHPG5rElraaqnXIPoM=" -> "zfhPkzb29ii0QVMwnxWA9SdK724P7/P8LrQeS4nehzY="
+        tags                           = {}
+        # (30 unchanged attributes hidden)
+
+        # (4 unchanged blocks hidden)
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+- 変更の前後の結果（同じ質問での違い）：同じ質問 `Hello` を `maxTokens=128` の実装版と、元の `maxTokens=512` の版でそれぞれ Lambda を直接実行した。
+  - 実装版（128）：応答本文は約 77 トークンで、`stopReason` は `end_turn`だった。入力 1 トークン、出力 77 トークン、実行時間 5231.21 ms、メモリ使用量 92 MB。
+  - 元の版（512）：応答本文は約 50 トークンで、こちらも `stopReason` は `end_turn`だった。入力 1 トークン、出力 50 トークン、実行時間 4431.74 ms、メモリ使用量 92 MB。
+  - 上限値を下げたことで明確に途中打ち切りになったわけではなく、どちらもモデルが自然に応答を終えていた。また、今回の応答は生成のばらつきがあるため、50 トークンと 77 トークンの差だけで最大トークン数の効果を一般化できないと確認した。
+- 戻し方と、戻した結果：`index.py` の `maxTokens` を 512 に戻し、`terraform plan -out=day7-revert.tfplan` と `terraform apply day7-revert.tfplan` を実行した。戻した plan は `aws_lambda_function.chat` のみが更新され、`Plan: 0 to add, 1 to change, 0 to destroy.`、`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`だった。元のソースコードハッシュに戻り、保存していた実装版と同じ `Hello` の結果が元の設定で返ったことを確認した。
 
 ### 発展1 の記録
 
